@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Klaviyo Flow & Email Analyzer (Daily to Weekly/Monthly)</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 20px; background-color: #f4f6f9; color: #2d3748; }
+        .container { max-width: 1350px; margin: auto; background: #fff; padding: 28px; border-radius: 10px; box-shadow: 0 4px 18px rgba(0,0,0,0.08); }
+        h1 { text-align: center; color: #1a365d; margin-bottom: 6px; }
+        .subtitle { text-align: center; color: #718096; font-size: 14px; margin-bottom: 22px; }
+        .controls { display: flex; flex-wrap: wrap; gap: 15px; align-items: center; justify-content: space-between; background: #edf2f7; padding: 14px 18px; border-radius: 8px; margin-bottom: 15px; }
+        .control-group { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+        label { font-size: 13px; font-weight: 600; color: #2d3748; }
+        select, input[type="text"], input[type="file"] { padding: 7px 10px; border: 1px solid #cbd5e0; border-radius: 5px; font-size: 13px; background: #fff; }
+        textarea { width: 100%; height: 140px; margin-bottom: 15px; border: 1px solid #cbd5e0; padding: 12px; border-radius: 6px; box-sizing: border-box; font-family: monospace; font-size: 12px; }
+        .btns { text-align: center; margin-bottom: 25px; }
+        button { padding: 11px 22px; font-size: 14px; cursor: pointer; border: none; border-radius: 6px; margin: 4px; font-weight: 600; transition: opacity 0.2s; }
+        button:hover { opacity: 0.9; }
+        .generate { background-color: #2b6cb0; color: white; }
+        .download { background-color: #2f855a; color: white; }
+        .clear { background-color: #718096; color: white; }
+
+        .summary-banner { background: #ebf8ff; border-left: 4px solid #3182ce; padding: 12px 16px; margin-bottom: 20px; border-radius: 4px; font-size: 13px; display: none; }
+        .main-header { background-color: #2d3748; color: #fff; padding: 10px 15px; font-weight: 600; border-radius: 6px 6px 0 0; font-size: 15px; margin-top: 25px; display: flex; justify-content: space-between; align-items: center; }
+        table { width: 100%; border-collapse: collapse; margin-bottom: 30px; background: #fff; font-size: 12.5px; }
+        th, td { border: 1px solid #cbd5e0; padding: 7px 9px; text-align: center; }
+        th { background-color: #edf2f7; font-weight: 700; color: #1a202c; }
+        .flow-cell { background-color: #fefcbf; text-align: left; width: 190px; font-weight: 700; padding: 12px; vertical-align: middle; color: #744210; }
+        .email-cell { background-color: #f7fafc; text-align: left; width: 180px; font-weight: 600; padding: 10px; vertical-align: middle; color: #2b6cb0; }
+        .period-cell { text-align: left; width: 135px; background: #fafafa; font-weight: 600; white-space: nowrap; }
+        .total-row { font-weight: 700; background-color: #e2e8f0; }
+        .currency { text-align: right; padding-right: 12px; }
+        .badge { display: inline-block; padding: 2px 6px; font-size: 10px; border-radius: 4px; background: #c6f6d5; color: #22543d; margin-left: 5px; }
+        .badge-draft { background: #fed7d7; color: #822727; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>Klaviyo Flow & Email Analyzer</h1>
+    <div class="subtitle">Supports raw Klaviyo CSV uploads or pasted Tab/CSV daily exports &bull; Auto-detects metadata headers &bull; Aggregates by Flow &amp; Email</div>
+
+    <div class="controls">
+        <div class="control-group">
+            <label for="csvFile">Upload CSV:</label>
+            <input type="file" id="csvFile" accept=".csv,.txt,.tsv" onchange="handleFileUpload(event)">
+        </div>
+        <div class="control-group">
+            <label for="groupMode">Time Interval:</label>
+            <select id="groupMode">
+                <option value="rolling7" selected>7-Day Weeks (from Start Date)</option>
+                <option value="month">Calendar Month</option>
+                <option value="cal7">Month Buckets (1-7, 8-14, 15-21, 22+)</option>
+            </select>
+
+            <label for="currencySymbol">Currency:</label>
+            <select id="currencySymbol">
+                <option value="₹" selected>₹ (INR)</option>
+                <option value="$">$ (USD)</option>
+                <option value="£">£ (GBP)</option>
+                <option value="€">€ (EUR)</option>
+            </select>
+
+            <label for="flowFilter">Filter Flows (comma-separated):</label>
+            <input type="text" id="flowFilter" placeholder="e.g. Cart Abandonment, KL_Browse Abandonment" style="width: 260px;">
+
+            <label><input type="checkbox" id="hideZero" checked> Hide 0-delivery emails</label>
+        </div>
+    </div>
+
+    <textarea id="rawInput" placeholder="Upload a Klaviyo Flows CSV above OR paste raw daily data (CSV or TSV) here..."></textarea>
+
+    <div class="btns">
+        <button class="generate" onclick="processData()">Generate Email-Level Tables</button>
+        <button class="download" onclick="exportCSV()">Download Summary CSV</button>
+        <button class="clear" onclick="clearAll()">Clear</button>
+    </div>
+
+    <div id="summaryBanner" class="summary-banner"></div>
+    <div id="outputArea"></div>
+</div>
+
+<script>
+    function handleFileUpload(event) {
+        const file = event.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            document.getElementById('rawInput').value = e.target.result;
+            processData();
+        };
+        reader.readAsText(file);
+    }
+
+    function clearAll() {
+        document.getElementById('rawInput').value = '';
+        document.getElementById('csvFile').value = '';
+        document.getElementById('outputArea').innerHTML = '';
+        document.getElementById('summaryBanner').style.display = 'none';
+    }
+
+    function parseDateSafe(dateStr) {
+        if (!dateStr) return null;
+        const clean = dateStr.trim().split(' ')[0].replace(/-/g, '/');
+        const parts = clean.split('/');
+        if (parts.length !== 3) return new Date(clean);
+        // Handle MM/DD/YYYY vs DD/MM/YYYY
+        let m = parseInt(parts[0], 10), d = parseInt(parts[1], 10), y = parseInt(parts[2], 10);
+        if (y < 100) y += 2000;
+        if (m > 12) { [m, d] = [d, m]; }
+        return new Date(y, m - 1, d);
+    }
+
+    function formatShortDate(d) {
+        const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        return `${months[d.getMonth()]} ${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    function stripKlaviyoPreamble(rawText) {
+        const lines = rawText.split(/\r?\n/);
+        for (let i = 0; i < Math.min(lines.length, 15); i++) {
+            const lower = lines[i].toLowerCase();
+            if (lower.includes('day') && lower.includes('flow name')) {
+                return lines.slice(i).join('\n');
+            }
+        }
+        return rawText;
+    }
+
+    function processData() {
+        const raw = document.getElementById('rawInput').value.trim();
+        if (!raw) return alert("Please upload a CSV or paste Klaviyo daily data!");
+
+        const cleanedText = stripKlaviyoPreamble(raw);
+        const parsed = Papa.parse(cleanedText, { header: true, skipEmptyLines: true });
+        const rows = parsed.data;
+
+        if (!rows || rows.length === 0) return alert("No valid data rows found.");
+
+        // Normalize header lookup
+        const sampleKeys = Object.keys(rows[0]);
+        const findCol = (targets) => sampleKeys.find(k => targets.includes(k.trim().toLowerCase())) || null;
+
+        const colMap = {
+            day: findCol(['day', 'date']),
+            flow: findCol(['flow name', 'flow']),
+            msgName: findCol(['flow message name', 'message name', 'email name']),
+            msgId: findCol(['flow message id', 'message id']),
+            status: findCol(['status']),
+            delivered: findCol(['delivered', 'recipients']),
+            opens: findCol(['unique opens', 'opens']),
+            clicks: findCol(['unique clicks', 'clicks']),
+            orders: findCol(['placed order', 'conversions', 'orders']),
+            revenue: findCol(['revenue', 'placed order value'])
+        };
+
+        if (!colMap.day || !colMap.flow) {
+            return alert("Header error: Could not find 'Day' and 'Flow Name' columns.");
+        }
+
+        const filterText = document.getElementById('flowFilter').value.trim().toLowerCase();
+        const allowedFlows = filterText ? filterText.split(',').map(s => s.trim()).filter(Boolean) : [];
+        const hideZero = document.getElementById('hideZero').checked;
+        const groupMode = document.getElementById('groupMode').value;
+
+        // Parse dates and find minDate for rolling 7-day buckets
+        let minDate = null;
+        let maxDate = null;
+        const validRows = [];
+
+        rows.forEach(r => {
+            const flowName = (r[colMap.flow] || '').trim();
+            if (!flowName) return;
+            if (allowedFlows.length > 0 && !allowedFlows.some(f => flowName.toLowerCase().includes(f))) return;
+
+            const d = parseDateSafe(r[colMap.day]);
+            if (!d || isNaN(d.getTime())) return;
+
+            if (!minDate || d < minDate) minDate = d;
+            if (!maxDate || d > maxDate) maxDate = d;
+
+            validRows.push({ r, d, flowName });
+        });
+
+        if (validRows.length === 0) {
+            return alert("No rows matched your filter criteria.");
+        }
+
+        // Build period labels
+        const periodMeta = {}; // key -> { sortKey, label }
+        const getPeriodKey = (d) => {
+            if (groupMode === 'month') {
+                const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+                periodMeta[key] = { sortKey: key, label: `${months[d.getMonth()]} ${d.getFullYear()}` };
+                return key;
+            } else if (groupMode === 'cal7') {
+                const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                const day = d.getDate();
+                let bucket = 4, range = "22-End";
+                if (day <= 7) { bucket = 1; range = "1-7"; }
+                else if (day <= 14) { bucket = 2; range = "8-14"; }
+                else if (day <= 21) { bucket = 3; range = "15-21"; }
+                const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-B${bucket}`;
+                periodMeta[key] = { sortKey: key, label: `${months[d.getMonth()]} ${range}` };
+                return key;
+            } else {
+                // Rolling 7-day weeks from minDate
+                const diffDays = Math.floor((d - minDate) / (1000 * 60 * 60 * 24));
+                const wkIdx = Math.floor(diffDays / 7) + 1;
+                const wkStart = new Date(minDate.getTime() + (wkIdx - 1) * 7 * 86400000);
+                const wkEnd = new Date(Math.min(maxDate.getTime(), wkStart.getTime() + 6 * 86400000));
+                const key = String(wkIdx).padStart(3, '0');
+                periodMeta[key] = { sortKey: key, label: `Wk ${wkIdx} (${formatShortDate(wkStart)}–${formatShortDate(wkEnd)})` };
+                return key;
+            }
+        };
+
+        // Tree: flowName -> emailKey -> periodKey -> metrics
+        const tree = {};
+
+        validRows.forEach(({ r, d, flowName }) => {
+            const msgName = colMap.msgName ? (r[colMap.msgName] || 'All Messages').trim() : 'All Messages';
+            const msgId = colMap.msgId ? (r[colMap.msgId] || '').trim() : '';
+            const status = colMap.status ? (r[colMap.status] || '').trim() : '';
+            const emailKey = msgId ? `${msgName} [${msgId}]` : msgName;
+            const pKey = getPeriodKey(d);
+
+            if (!tree[flowName]) tree[flowName] = {};
+            if (!tree[flowName][emailKey]) {
+                tree[flowName][emailKey] = { msgName, msgId, status, periods: {} };
+            }
+            if (!tree[flowName][emailKey].periods[pKey]) {
+                tree[flowName][emailKey].periods[pKey] = { recipients: 0, opens: 0, clicks: 0, orders: 0, revenue: 0 };
+            }
+
+            const cell = tree[flowName][emailKey].periods[pKey];
+            cell.recipients += parseFloat(String(r[colMap.delivered] || 0).replace(/[^0-9.-]+/g, "")) || 0;
+            cell.opens += parseFloat(String(r[colMap.opens] || 0).replace(/[^0-9.-]+/g, "")) || 0;
+            cell.clicks += parseFloat(String(r[colMap.clicks] || 0).replace(/[^0-9.-]+/g, "")) || 0;
+            cell.orders += parseFloat(String(r[colMap.orders] || 0).replace(/[^0-9.-]+/g, "")) || 0;
+            cell.revenue += parseFloat(String(r[colMap.revenue] || 0).replace(/[^0-9.-]+/g, "")) || 0;
+        });
+
+        const sortedPeriodKeys = Object.keys(periodMeta).sort();
+        renderTables(tree, sortedPeriodKeys, periodMeta, hideZero, minDate, maxDate);
+    }
+
+    function renderTables(tree, sortedPeriodKeys, periodMeta, hideZero, minDate, maxDate) {
+        const sym = document.getElementById('currencySymbol').value;
+        const banner = document.getElementById('summaryBanner');
+        banner.style.display = 'block';
+        banner.innerHTML = `<strong>Report Window:</strong> ${formatShortDate(minDate)}, ${minDate.getFullYear()} – ${formatShortDate(maxDate)}, ${maxDate.getFullYear()} &nbsp;|&nbsp; <strong>Flows Matched:</strong> ${Object.keys(tree).length} &nbsp;|&nbsp; <strong>Intervals:</strong> ${sortedPeriodKeys.length}`;
+
+        let html = '';
+
+        for (const flowName of Object.keys(tree)) {
+            const emails = tree[flowName];
+            const visibleEmailKeys = Object.keys(emails).filter(ek => {
+                if (!hideZero) return true;
+                const totalDel = Object.values(emails[ek].periods).reduce((acc, p) => acc + p.recipients, 0);
+                return totalDel > 0;
+            });
+
+            if (visibleEmailKeys.length === 0) continue;
+
+            html += `<div class="main-header"><span>Flow: ${flowName}</span><span>${visibleEmailKeys.length} Active Email(s)</span></div>`;
+            html += `<table class="exportable-table" data-flow="${flowName}">
+                <thead>
+                    <tr>
+                        <th>Flow Name</th>
+                        <th>Email Name</th>
+                        <th>Period</th>
+                        <th>Recipients</th>
+                        <th>Opens</th>
+                        <th>Open Rate</th>
+                        <th>Clicks</th>
+                        <th>Click Rate</th>
+                        <th>Orders</th>
+                        <th>Conv. Rate</th>
+                        <th>Revenue</th>
+                        <th>AOV</th>
+                        <th>RPR</th>
+                    </tr>
+                </thead>
+                <tbody>`;
+
+            let totalFlowRows = visibleEmailKeys.length * (sortedPeriodKeys.length + 1);
+            let flowCellRendered = false;
+
+            visibleEmailKeys.forEach(ek => {
+                const emailObj = emails[ek];
+                const badgeClass = emailObj.status.toLowerCase() === 'live' ? 'badge' : 'badge badge-draft';
+                const statusBadge = emailObj.status ? `<span class="${badgeClass}">${emailObj.status}</span>` : '';
+                const emailDisplay = `${emailObj.msgName}${emailObj.msgId ? ` <small style="color:#718096">(${emailObj.msgId})</small>` : ''} ${statusBadge}`;
+                const cleanEmailExport = emailObj.msgId ? `${emailObj.msgName} (${emailObj.msgId})` : emailObj.msgName;
+
+                let tot = { recipients: 0, opens: 0, clicks: 0, orders: 0, revenue: 0 };
+
+                sortedPeriodKeys.forEach((pk, pIdx) => {
+                    const d = emailObj.periods[pk] || { recipients: 0, opens: 0, clicks: 0, orders: 0, revenue: 0 };
+                    const openRate = d.recipients > 0 ? ((d.opens / d.recipients) * 100).toFixed(2) + '%' : '0.00%';
+                    const clickRate = d.recipients > 0 ? ((d.clicks / d.recipients) * 100).toFixed(2) + '%' : '0.00%';
+                    const convRate = d.recipients > 0 ? ((d.orders / d.recipients) * 100).toFixed(2) + '%' : '0.00%';
+                    const aov = d.orders > 0 ? sym + Math.round(d.revenue / d.orders).toLocaleString() : sym + '0';
+                    const rpr = d.recipients > 0 ? sym + (d.revenue / d.recipients).toFixed(2) : sym + '0.00';
+
+                    html += `<tr data-flow="${flowName}" data-email="${cleanEmailExport}">
+                        ${!flowCellRendered ? `<td class="flow-cell" rowspan="${totalFlowRows}">${flowName}</td>` : ''}
+                        ${pIdx === 0 ? `<td class="email-cell" rowspan="${sortedPeriodKeys.length + 1}">${emailDisplay}</td>` : ''}
+                        <td class="period-cell">${periodMeta[pk].label}</td>
+                        <td>${Math.round(d.recipients).toLocaleString()}</td>
+                        <td>${Math.round(d.opens).toLocaleString()}</td>
+                        <td>${openRate}</td>
+                        <td>${Math.round(d.clicks).toLocaleString()}</td>
+                        <td>${clickRate}</td>
+                        <td>${Math.round(d.orders).toLocaleString()}</td>
+                        <td>${convRate}</td>
+                        <td class="currency">${sym}${d.revenue.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+                        <td>${aov}</td>
+                        <td>${rpr}</td>
+                    </tr>`;
+
+                    flowCellRendered = true;
+                    tot.recipients += d.recipients;
+                    tot.opens += d.opens;
+                    tot.clicks += d.clicks;
+                    tot.orders += d.orders;
+                    tot.revenue += d.revenue;
+                });
+
+                const tOpenRate = tot.recipients > 0 ? ((tot.opens / tot.recipients) * 100).toFixed(2) + '%' : '0.00%';
+                const tClickRate = tot.recipients > 0 ? ((tot.clicks / tot.recipients) * 100).toFixed(2) + '%' : '0.00%';
+                const tConvRate = tot.recipients > 0 ? ((tot.orders / tot.recipients) * 100).toFixed(2) + '%' : '0.00%';
+                const tAov = tot.orders > 0 ? sym + Math.round(tot.revenue / tot.orders).toLocaleString() : sym + '0';
+                const tRpr = tot.recipients > 0 ? sym + (tot.revenue / tot.recipients).toFixed(2) : sym + '0.00';
+
+                html += `<tr class="total-row" data-flow="${flowName}" data-email="${cleanEmailExport}">
+                    <td class="period-cell">Total</td>
+                    <td>${Math.round(tot.recipients).toLocaleString()}</td>
+                    <td>${Math.round(tot.opens).toLocaleString()}</td>
+                    <td>${tOpenRate}</td>
+                    <td>${Math.round(tot.clicks).toLocaleString()}</td>
+                    <td>${tClickRate}</td>
+                    <td>${Math.round(tot.orders).toLocaleString()}</td>
+                    <td>${tConvRate}</td>
+                    <td class="currency">${sym}${tot.revenue.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+                    <td>${tAov}</td>
+                    <td>${tRpr}</td>
+                </tr>`;
+            });
+
+            html += `</tbody></table>`;
+        }
+
+        document.getElementById('outputArea').innerHTML = html || '<p style="text-align:center;color:#718096;">No active emails with deliveries > 0 found.</p>';
+    }
+
+    function exportCSV() {
+        const tables = document.querySelectorAll('.exportable-table');
+        if (tables.length === 0) return alert("Generate tables first before exporting!");
+
+        const csvRows = [];
+        csvRows.push(["Flow Name", "Email Name", "Period", "Recipients", "Opens", "Open Rate", "Clicks", "Click Rate", "Orders", "Conv. Rate", "Revenue", "AOV", "RPR"].join(","));
+
+        tables.forEach(table => {
+            const trs = table.querySelectorAll('tbody tr');
+            trs.forEach(tr => {
+                const flow = `"${tr.getAttribute('data-flow').replace(/"/g, '""')}"`;
+                const email = `"${tr.getAttribute('data-email').replace(/"/g, '""')}"`;
+                const tds = Array.from(tr.querySelectorAll('td')).filter(td => !td.classList.contains('flow-cell') && !td.classList.contains('email-cell'));
+                const values = tds.map(td => `"${td.innerText.replace(/[₹$£€,]/g, '').trim()}"`);
+                csvRows.push([flow, email, ...values].join(","));
+            });
+        });
+
+        const blob = new Blob([csvRows.join("\n")], { type: 'text/csv;charset=utf-8;' });
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = 'Klaviyo_Email_Level_Analysis.csv';
+        link.click();
+    }
+</script>
+
+</body>
+</html>
